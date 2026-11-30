@@ -16,6 +16,8 @@ This repo also holds `index.html`, a standalone Live Feed generator tool unrelat
 
 After editing any file, go to `chrome://extensions`, find "DealNews Blog Card Editor", and click the reload (↻) icon. Then close and reopen the sidebar.
 
+The user's Chrome loads a mirror folder, `C:\Users\Chris\Claude Work Local\blog-card-live`, not this repo. After any change to the extension's own files, refresh it before telling them to reload: `python -I scripts/sync_live.py "C:\Users\Chris\Claude Work Local\blog-card-live"`. The script copies only the runtime files (manifest, `background.js`, `bridge.js`, `content.js`, `magic-link.js`, `sidebar.*`, the four icon PNGs), refuses any folder that is not empty and not already a copy of this extension, and checks that nothing the manifest, service worker or sidebar page loads is missing from its list. If a new file is added to the extension, add it to `FILES` in `scripts/sync_live.py`.
+
 ## Versioning
 
 Bump `"version"` in `manifest.json` (semver) whenever a change lands that alters what the extension *does* — new functions, changed behavior, bug fixes. Purely cosmetic edits (comments, formatting, this file) don't need a bump.

@@ -26,6 +26,16 @@ git clone https://github.com/jramhold514/dealnews-blog-card-extension.git
 
 Then do step 3 above, selecting the cloned folder.
 
+### Option C: a live folder that updates with one command
+
+If you pull changes often, load a separate folder that holds only the files Chrome needs and refresh it from the repo:
+
+```
+python -I scripts/sync_live.py "C:\path\to\blog-card-live"
+```
+
+Load that folder once with **Load unpacked**; after each refresh press the reload arrow on the extension at `chrome://extensions` and reopen the sidebar. The script refuses a folder that is not empty and not already a copy of this extension, and a folder inside the repo.
+
 ### First use
 
 1. Pin the extension and click its icon to open the sidebar.
