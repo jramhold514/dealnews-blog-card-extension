@@ -512,6 +512,86 @@ const FIND_PAGE_SIZE = 30;
 let findState = { items: [], vendors: [], remaining: 0, loaded: 0, busy: false, selected: new Set(), excluded: new Map() };
 const FIND_FILL_PASSES = 6;   // most extra pages runFind() will load to make up for excluded vendors
 
+// Date filter. The content API has no date parameter (probed 2026-12-03: publish_datetime_ts_min, published_after,
+// start_date, since, after and a few more were all ignored, and results are not in date order), so, like store
+// exclusion, it is applied to the loaded results. With a date filter on, pages are requested 100 at a time and
+// runFind() keeps loading (up to FIND_DATE_FILL_PASSES pages, which covers the whole live feed of ~1,000 offers)
+// until FIND_PAGE_SIZE matching offers are on screen. The fields are the API's publish_datetime_ts (Posted),
+// update_datetime_ts (Updated) and expiration_datetime_ts / available_end_datetime_ts (Ends), in epoch seconds.
+const FIND_DATE_FILL_PASSES = 12;
+const FIND_DATE_PAGE_SIZE = 100;
+const FIND_DATE_PRESETS = {
+  past:   [['any', 'Any time'], ['today', 'Today'], ['yesterday', 'Yesterday'], ['7d', 'Last 7 days'], ['30d', 'Last 30 days'], ['custom', 'Custom range…']],
+  future: [['any', 'Any time'], ['today', 'Today'], ['next7', 'Next 7 days'], ['next30', 'Next 30 days'], ['custom', 'Custom range…']]
+};
+
+function findDateKind() { return document.getElementById('find-date-field').value === 'end' ? 'future' : 'past'; }
+
+// Fills the range menu for the chosen date field (Ends looks forward, the others look back), keeping the choice if it still exists.
+function findFillDateRanges() {
+  const sel = document.getElementById('find-date-range');
+  const keep = sel.value;
+  sel.textContent = '';
+  FIND_DATE_PRESETS[findDateKind()].forEach(([val, label]) => {
+    const o = document.createElement('option');
+    o.value = val; o.textContent = label;
+    sel.appendChild(o);
+  });
+  sel.value = FIND_DATE_PRESETS[findDateKind()].some(p => p[0] === keep) ? keep : 'any';
+  document.getElementById('find-date-custom').style.display = sel.value === 'custom' ? 'inline-flex' : 'none';
+}
+
+// The chosen range as { from, to } in milliseconds (either may be null = open ended), or null when no date filter is on.
+// Days are the editor's local calendar days; "to" runs to the end of its day.
+function findDateRange() {
+  const mode = document.getElementById('find-date-range').value;
+  const day = 86400000;
+  const d0 = new Date(); d0.setHours(0, 0, 0, 0);
+  const today = d0.getTime();
+  switch (mode) {
+    case 'today':     return { from: today, to: today + day - 1 };
+    case 'yesterday': return { from: today - day, to: today - 1 };
+    case '7d':        return { from: today - 6 * day, to: today + day - 1 };
+    case '30d':       return { from: today - 29 * day, to: today + day - 1 };
+    case 'next7':     return { from: today, to: today + 7 * day - 1 };
+    case 'next30':    return { from: today, to: today + 30 * day - 1 };
+    case 'custom': {
+      const parse = v => { const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(v); return m ? new Date(+m[1], +m[2] - 1, +m[3]).getTime() : null; };
+      let from = parse(document.getElementById('find-date-from').value);
+      let to = parse(document.getElementById('find-date-to').value);
+      if (from === null && to === null) return null;
+      if (to !== null) to += day - 1;
+      if (from !== null && to !== null && from > to) { const t = from; from = to - (day - 1); to = t + day - 1; }   // dates entered backwards
+      return { from, to };
+    }
+    default:          return null;
+  }
+}
+
+// The offer's timestamp for the chosen date field in milliseconds, or null when it has none.
+function findOfferTime(o, field) {
+  let ts = field === 'update' ? o.update_datetime_ts
+         : field === 'end'    ? (o.expiration_datetime_ts || o.available_end_datetime_ts)
+         : o.publish_datetime_ts;
+  if (!ts) return null;
+  ts = Number(ts);
+  return ts < 1e12 ? ts * 1000 : ts;
+}
+
+function findInDateRange(o, range, field) {
+  const t = findOfferTime(o, field);
+  if (t === null) return false;   // no date for that field: it can't be in a range
+  return (range.from === null || t >= range.from) && (range.to === null || t <= range.to);
+}
+
+function findDateLabel() {
+  const sel = document.getElementById('find-date-range');
+  const field = document.getElementById('find-date-field');
+  if (sel.value !== 'custom') return `${field.options[field.selectedIndex].text.toLowerCase()}: ${sel.options[sel.selectedIndex].text.toLowerCase()}`;
+  const from = document.getElementById('find-date-from').value, to = document.getElementById('find-date-to').value;
+  return `${field.options[field.selectedIndex].text.toLowerCase()} ${from || 'any time'} to ${to || 'any time'}`;
+}
+
 // "Creator" box: a creator's page link (https://www.dealnews.com/creators/Andy-Frank/184.html) or just its ID, several
 // separated by commas or spaces. The content API's creator_id filter (probed 2026-11-25; takes a comma list and combines
 // with search, category, facet and vendor) returns every live offer the creator picked, not just the 20 their page lists,
@@ -538,12 +618,13 @@ function findParams(offset) {
   if (cat)  p.push('category_id=' + encodeURIComponent(cat));
   if (fac)  p.push('facet_ids=' + encodeURIComponent(fac));
   if (ven)  p.push('vendor_id=' + encodeURIComponent(ven));
-  if (!p.length) return null;
+  const dated = !!findDateRange();
+  if (!p.length && !dated) return null;   // a date range alone is enough to search by: it narrows the whole live feed
   if (document.getElementById('find-expired').checked) p.push('expired=1');
   // "Hottest first" is asked of the API too (probed 2026-11-25: sort=hotness orders the whole result set, roughly), so the
   // first page is the hottest of ALL matches instead of the hottest of whatever 30 the site order happened to load.
   if (document.getElementById('find-sort').value === 'hot') p.push('sort=hotness');
-  p.push('count=' + FIND_PAGE_SIZE);
+  p.push('count=' + (dated ? FIND_DATE_PAGE_SIZE : FIND_PAGE_SIZE));
   if (offset) p.push('start=' + offset);
   return p.join('&');
 }
@@ -558,7 +639,7 @@ async function runFind(append) {
   }
   const qs = findParams(append ? findState.loaded : 0);
   if (!qs) {
-    msg.textContent = 'Enter a search, a creator, a category, a facet or a vendor first.';
+    msg.textContent = 'Enter a search, a creator, a category, a facet, a vendor or a date range first.';
     msg.className = 'msg warn';
     return;
   }
@@ -581,10 +662,13 @@ async function runFind(append) {
       findState.remaining = (data.additional_content_ids || []).length;
       if (Array.isArray(data.vendors)) findState.vendors = data.vendors;
       pass++;
-      // excluded vendors are hidden after loading, so top the list back up while there are more pages to load
-    } while (findState.excluded.size && findState.remaining > 0 && findVisibleItems().length < FIND_PAGE_SIZE && pass < FIND_FILL_PASSES);
+      // excluded vendors and offers outside the date range are hidden after loading, so top the list back up while there are more pages to load
+    } while ((findState.excluded.size || findDateRange()) && findState.remaining > 0 && findVisibleItems().length < FIND_PAGE_SIZE && pass < (findDateRange() ? FIND_DATE_FILL_PASSES : FIND_FILL_PASSES));
     if (!findState.items.length) {
       msg.textContent = 'No live offers matched. Try fewer filters, or tick "include expired".';
+      msg.className = 'msg warn';
+    } else if (findDateRange() && !findVisibleItems().length) {
+      msg.textContent = `None of the ${findState.items.length} offers loaded fall in the date range (${findDateLabel()}).` + (findState.remaining ? ' Load more to keep looking.' : ' Try a wider range' + (document.getElementById('find-expired').checked ? '.' : ', or tick "include expired".'));
       msg.className = 'msg warn';
     } else if (findVisibleItems().length && findCreatorIds().ids.length) {
       // say whose picks these are and how many there are in all (the creator page itself lists only 20)
@@ -625,6 +709,12 @@ function findSortedItems() {
   const mode = document.getElementById('find-sort').value;
   const items = findState.items.slice();
   if (mode === 'hot') items.sort((a, b) => (b.hotness || 0) - (a.hotness || 0));
+  // newest by the date field chosen above ("Ends" sorts latest end first; offers with no date go last)
+  if (mode === 'newest') {
+    const field = document.getElementById('find-date-field').value;
+    const t = o => { const v = findOfferTime(o, field); return v === null ? -Infinity : v; };
+    items.sort((a, b) => t(b) - t(a));
+  }
   if (mode === 'ending') {
     // live offers with the nearest end first; offers with no end date, then already-expired ones (shown only when "include expired" is ticked), last
     const end = o => {
@@ -639,10 +729,15 @@ function findSortedItems() {
 
 // The sorted results minus any excluded vendor's offers. An offer from the vendor typed/clicked into
 // "Vendor ID" is never hidden, so a stale exclusion can't blank out the search it contradicts.
+// Offers outside the date range are hidden here too, so the export row, Select all and Cards → HTML all agree with what is shown.
 function findVisibleItems() {
-  if (!findState.excluded.size) return findSortedItems();
+  const range = findDateRange();
+  const field = document.getElementById('find-date-field').value;
+  if (!findState.excluded.size && !range) return findSortedItems();
   const only = document.getElementById('find-vendor').value.trim();
   return findSortedItems().filter(o => {
+    if (range && !findInDateRange(o, range, field)) return false;
+    if (!findState.excluded.size) return true;
     const vid = o.vendor && o.vendor.vendor_id != null ? String(o.vendor.vendor_id) : '';
     return !vid || vid === only || !findState.excluded.has(vid);
   });
@@ -782,7 +877,7 @@ function updateFindCount() {
   const visible = findVisibleItems().length;
   const hidden = findState.items.length - visible;
   document.getElementById('find-count').textContent = findState.items.length
-    ? `${visible} shown` + (hidden ? ` (${hidden} excluded)` : '') + (findState.remaining ? `, ${findState.remaining} more` : '')
+    ? `${visible} shown` + (hidden ? ` (${hidden} hidden)` : '') + (findState.remaining ? `, ${findState.remaining} more` : '')
     : '';
   updateFindIds();
 }
@@ -3982,6 +4077,15 @@ document.addEventListener('DOMContentLoaded', () => {
     else renderFindResults();
   });
   document.getElementById('find-expired').addEventListener('change', () => { if (findState.items.length) runFind(false); });
+  // Date filter: the field menu decides which ranges make sense; any change searches again (so the page size and
+  // the fill-up for the new range apply), or just re-renders when there is nothing to search by yet.
+  findFillDateRanges();
+  const findDateChanged = () => {
+    document.getElementById('find-date-custom').style.display = document.getElementById('find-date-range').value === 'custom' ? 'inline-flex' : 'none';
+    if (findState.items.length && findParams(0)) runFind(false); else renderFindResults();
+  };
+  document.getElementById('find-date-field').addEventListener('change', () => { findFillDateRanges(); findDateChanged(); });
+  ['find-date-range', 'find-date-from', 'find-date-to'].forEach(id => document.getElementById(id).addEventListener('change', findDateChanged));
   document.getElementById('find-all-btn').addEventListener('click',  () => findSelectAll(true));
   document.getElementById('find-none-btn').addEventListener('click', () => findSelectAll(false));
   document.getElementById('find-add-btn').addEventListener('click', findAddSelected);

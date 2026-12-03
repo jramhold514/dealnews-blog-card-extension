@@ -113,12 +113,27 @@
           <input type="text" id="find-facet" placeholder="Facet ID" inputmode="numeric" />
           <input type="text" id="find-vendor" placeholder="Vendor ID" inputmode="numeric" />
         </div>
+        <div class="find-controls find-dates">
+          <label class="find-check" for="find-date-field">Date</label>
+          <select id="find-date-field" title="Which date to filter on">
+            <option value="publish">Posted</option>
+            <option value="update">Updated</option>
+            <option value="end">Ends</option>
+          </select>
+          <select id="find-date-range" title="Only show offers whose date falls in this range"></select>
+          <span class="find-date-custom" id="find-date-custom" style="display:none;">
+            <input type="date" id="find-date-from" aria-label="From date" />
+            <span>to</span>
+            <input type="date" id="find-date-to" aria-label="To date" />
+          </span>
+        </div>
         <div class="find-controls">
           <button id="find-btn" class="primary">Find</button>
           <span class="spinner" id="find-spinner" style="display:none;"></span>
           <label class="find-check"><input type="checkbox" id="find-expired" /> include expired</label>
           <select id="find-sort">
             <option value="site">Site order</option>
+            <option value="newest">Newest first</option>
             <option value="hot">Hottest first</option>
             <option value="ending">Ending soonest</option>
           </select>
